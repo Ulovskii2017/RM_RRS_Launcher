@@ -114,8 +114,8 @@ SimulatorContentReport SimulatorContentScanner::scan(const QString &rootPath)
         if (!QFileInfo::exists(desc)) r.issues << "У маршрута нет description.xml/description: " + route.fileName();
     }
 
-    const QString launcherCfg = root.filePath("cfg/launcher/RM_launcher.xml");
-    if (!QFileInfo::exists(launcherCfg)) r.issues << "Не найден cfg/launcher/RM_launcher.xml";
+    const QString launcherCfg = root.filePath("cfg/launcher/launcher_settings.xml");
+    if (!QFileInfo::exists(launcherCfg)) r.issues << "Не найден cfg/launcher/launcher_settings.xml";
     if (!QFileInfo::exists(root.filePath("cfg/settings.xml"))) r.issues << "Не найден cfg/settings.xml";
     return r;
 }

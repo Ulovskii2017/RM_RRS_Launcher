@@ -22,6 +22,7 @@
 #include <QColorDialog>
 #include <QPixmap>
 #include <QTextEdit>
+#include <QTextBrowser>
 #include <QTextStream>
 #include <QPushButton>
 #include <QToolButton>
@@ -76,6 +77,7 @@
 #include <QStackedWidget>
 #include <QStackedLayout>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QSpinBox>
 #include <QDateEdit>
 #include <QTimeEdit>
@@ -165,7 +167,123 @@
 
 
 
-// Runtime UI translation. Original Russian strings are retained in widget properties,
+// QTextBrowser does not reliably report the full Markdown document height to a
+// parent layout. This widget exposes the document's wrapped height-for-width so
+// installed add-on cards can grow to fit longer descriptions.
+class GalleryOverlayResizeFilter : public QObject
+{
+public:
+    explicit GalleryOverlayResizeFilter(std::function<void()> callback, QObject *parent = nullptr)
+        : QObject(parent), callback(std::move(callback)) {}
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::Resize && callback) callback();
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    std::function<void()> callback;
+};
+
+class GalleryPixmapLabel : public QLabel
+{
+public:
+    explicit GalleryPixmapLabel(QWidget *parent = nullptr) : QLabel(parent)
+    {
+        setAlignment(Qt::AlignCenter);
+        setMinimumSize(0, 0);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        setAttribute(Qt::WA_OpaquePaintEvent, false);
+    }
+
+    void setSourcePixmap(const QPixmap &pixmap)
+    {
+        sourcePixmap = pixmap;
+        update();
+    }
+
+public:
+    void setWheelCallback(std::function<void(int)> callback)
+    {
+        wheelCallback = std::move(callback);
+        setFocusPolicy(Qt::StrongFocus);
+    }
+
+protected:
+    void wheelEvent(QWheelEvent *event) override
+    {
+        if (wheelCallback && event->angleDelta().y() != 0) {
+            wheelCallback(event->angleDelta().y() < 0 ? 1 : -1);
+            event->accept();
+            return;
+        }
+        QLabel::wheelEvent(event);
+    }
+
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QLabel::resizeEvent(event);
+        update();
+    }
+
+    void paintEvent(QPaintEvent *event) override
+    {
+        Q_UNUSED(event);
+        QPainter painter(this);
+        painter.fillRect(rect(), QColor("#1b2633"));
+        if (sourcePixmap.isNull()) return;
+
+        const QSize targetSize = size();
+        if (targetSize.isEmpty()) return;
+        const QSize scaledSize = sourcePixmap.size().scaled(
+            targetSize, Qt::KeepAspectRatioByExpanding);
+        QPixmap scaled = sourcePixmap.scaled(
+            scaledSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const int x = qMax(0, (scaled.width() - width()) / 2);
+        const int y = qMax(0, (scaled.height() - height()) / 2);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.drawPixmap(rect(), scaled, QRect(x, y, width(), height()));
+    }
+
+private:
+    QPixmap sourcePixmap;
+    std::function<void(int)> wheelCallback;
+};
+
+class ContentSizedTextBrowser : public QTextBrowser
+{
+public:
+    explicit ContentSizedTextBrowser(QWidget *parent = nullptr)
+        : QTextBrowser(parent)
+    {
+        QSizePolicy policy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        policy.setHeightForWidth(true);
+        setSizePolicy(policy);
+    }
+
+    bool hasHeightForWidth() const override
+    {
+        return true;
+    }
+
+    int heightForWidth(int width) const override
+    {
+        const int frame = 2 * frameWidth();
+        const int textWidth = qMax(1, width - frame - 8);
+        document()->setTextWidth(textWidth);
+        return qCeil(document()->size().height()) + frame + 8;
+    }
+
+    QSize sizeHint() const override
+    {
+        const int width = this->width() > 0 ? this->width() : 600;
+        return QSize(width, heightForWidth(width));
+    }
+};
+
+ // Runtime UI translation. Original Russian strings are retained in widget properties,
 // so switching back and forth does not translate an already translated value.
 static QString launcherTranslation(const QString &source, bool english)
 {
@@ -300,7 +418,7 @@ static QString launcherTranslation(const QString &source, bool english)
         {"Не удалось открыть %1: %2", "Could not open %1: %2"}, {"В settings.xml не найдена секция Viewer.", "Viewer section not found in settings.xml."},
         {"В секции Viewer не найден параметр <%1>.", "Parameter <%1> not found in the Viewer section."},
         {"Не удалось записать %1: %2", "Could not write %1: %2"}, {"Не удалось сохранить %1: %2", "Could not save %1: %2"},
-        {"В RM_launcher.xml не найдена секция Launcher_settings.", "Launcher_settings section not found in RM_launcher.xml."},
+        {"В launcher_settings.xml не найдена секция Launcher_settings.", "Launcher_settings section not found in launcher_settings.xml."},
         {"В Launcher_settings не найден параметр <%1>.", "Parameter <%1> not found in Launcher_settings."},
         {"Ошибка формирования XML-файла.", "Error creating XML file."}, {"В конфиге не найдена основная модель", "Main model not found in config"},
         {"Не удалось открыть GLTF: %1", "Could not open GLTF: %1"}, {"Некорректный GLTF: %1", "Invalid GLTF: %1"},
@@ -654,7 +772,7 @@ static QString persistentThumbnailCachePath(const QString &simulatorRoot,
                          QString::number(info.lastModified().toMSecsSinceEpoch()));
     };
 
-    signature.append(QStringLiteral("thumbnail-render-v2"));
+    signature.append(QStringLiteral("thumbnail-render-v3-3x"));
     appendFileSignature(configPath);
     appendFileSignature(ktxToolPath);
 
@@ -815,7 +933,7 @@ public:
         thumbnailMode = true;
         loadingLabel->hide();
         loadingProgress->hide();
-        setFixedSize(132, 88);
+        setFixedSize(396, 264);
         setFocusPolicy(Qt::NoFocus);
         setAttribute(Qt::WA_TransparentForMouseEvents, true);
         yaw = 90.0f;
@@ -1441,7 +1559,7 @@ protected:
             // Нажатие колеса возвращает камеру к центру модели и исходному ракурсу.
             yaw = 90.0f;
             pitch = 0.0f;
-            zoom = defaultCameraZoom; // Сброс к приближению из RM_launcher.xml.
+            zoom = defaultCameraZoom; // Сброс к приближению из launcher_settings.xml.
             pan = QVector2D();
             update();
             e->accept();
@@ -1800,7 +1918,7 @@ static QLabel *heading(const QString &text)
 {
     auto *label = new QLabel(text);
     QFont font = label->font();
-    font.setPointSize(15);
+    font.setPointSize(45);
     font.setBold(true);
     label->setFont(font);
     label->setStyleSheet("background: transparent; border: none; padding: 0px;");
@@ -2308,6 +2426,10 @@ int main(int argc, char *argv[])
         QPushButton#primary { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #2589d5,stop:1 #1764a7); border-color:#4da5e8; color:white; font-weight:bold; }
         QPushButton#primary:hover { background:#329be8; border-color:#8bcaff; }
         QPushButton#primary:pressed { background:#15568e; }
+        QPushButton#documentationOpenButton { background:#287fbd; color:#ffffff; border:1px solid #4d9ed5; border-radius:7px; padding:8px 18px; font-weight:700; }
+        QPushButton#documentationOpenButton:hover { background:#43a5e8; color:#ffffff; border:1px solid #9bd4ff; }
+        QPushButton#documentationOpenButton:pressed { background:#1b6398; border-color:#6bb7ed; }
+        QPushButton#documentationOpenButton:disabled { background:#354454; color:#8999a8; border-color:#526170; }
         QPushButton#navButton { background:transparent; border:1px solid transparent; border-radius:7px; padding:9px 15px; min-height:18px; font-weight:600; }
         QPushButton#navButton:hover { background:#2b3b4e; border:1px solid #4b6680; padding:9px 15px; font-weight:600; }
         QPushButton#navButton:pressed { background:#24496b; border:1px solid #6aa8d9; padding:9px 15px; font-weight:600; }
@@ -2369,10 +2491,10 @@ int main(int argc, char *argv[])
         QStatusBar { background:#18212b; color:#9fb1c6; border-top:1px solid #34485c; }
     )");
 
-    // Размеры главного окна читаются из cfg/launcher/RM_launcher.xml.
+    // Размеры главного окна читаются из секции Hidden_launcher_settings файла launcher_settings.xml.
     // Если файл или отдельные параметры отсутствуют/некорректны, сохраняем
     // прежние значения по умолчанию.
-    const QString windowConfigPath = QDir(simulatorRoot).filePath("cfg/launcher/RM_launcher.xml");
+    const QString windowConfigPath = QDir(simulatorRoot).filePath("cfg/launcher/launcher_settings.xml");
     QString windowConfigXml;
     QFile windowConfigFile(windowConfigPath);
     if (windowConfigFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -2381,7 +2503,7 @@ int main(int argc, char *argv[])
     }
     auto readWindowDimension = [&windowConfigXml](const QString &tag, int fallback) {
         bool ok = false;
-        const int value = ConfigXml::readXmlSectionValue(windowConfigXml, "Launcher_settings", tag,
+        const int value = ConfigXml::readXmlSectionValue(windowConfigXml, "Hidden_launcher_settings", tag,
                                                QString::number(fallback)).toInt(&ok);
         return ok && value > 0 ? value : fallback;
     };
@@ -2389,6 +2511,20 @@ int main(int argc, char *argv[])
     const int minimumHeight = readWindowDimension("MinimalSizeHeight", 800);
     const int startWidth = qMax(minimumWidth, readWindowDimension("StartSizeWidth", 1920));
     const int startHeight = qMax(minimumHeight, readWindowDimension("StartSizeHeight", 1080));
+    // Отображение официального сервера и кнопки входа управляется секцией Hidden_launcher_settings.
+    // При отсутствии параметров сохраняем прежнее поведение: оба элемента видимы.
+    const auto readWindowBool = [&windowConfigXml](const QString &tag, bool fallback) {
+        const QString value = ConfigXml::readXmlSectionValue(
+            windowConfigXml, "Hidden_launcher_settings", tag, fallback ? "true" : "false")
+                                  .trimmed().toLower();
+        if (value == "true" || value == "1" || value == "yes" || value == "on")
+            return true;
+        if (value == "false" || value == "0" || value == "no" || value == "off")
+            return false;
+        return fallback;
+    };
+    const bool showOfficialServer = readWindowBool("ShowOfficialServer", true);
+    const bool showLoginButton = readWindowBool("ShowLoginButton", true);
 
     QMainWindow window;
     window.setProperty("rrsSourceTitle", QStringLiteral("Russian Railway Simulator Launcher"));
@@ -2453,6 +2589,7 @@ int main(int argc, char *argv[])
     profileLayout->addWidget(avatar);
     profileLayout->addWidget(nickname);
     accountStack->addWidget(profile);
+    accountStack->setVisible(showLoginButton);
     accountLayout->addWidget(accountStack);
     mainLayout->addWidget(accountPanel);
 
@@ -2477,15 +2614,15 @@ int main(int argc, char *argv[])
     launchGroupLayout->setSpacing(0);
     auto *launch = new QPushButton("Запустить сервер");
     launch->setObjectName("launchMain");
-    launch->setFixedSize(168, 52);
+    launch->setFixedSize(190, 62);
     auto *more = new QToolButton;
     more->setObjectName("launchArrow");
     more->setText(QString());
     more->setToolButtonStyle(Qt::ToolButtonTextOnly);
     more->setPopupMode(QToolButton::InstantPopup);
-    more->setFixedSize(30, 52);
+    more->setFixedSize(34, 62);
     more->setStyleSheet("QToolButton#launchArrow { background:#2878c7; color:white; border:1px solid #398bd9; border-left:0; border-top-right-radius:6px; border-bottom-right-radius:6px; border-top-left-radius:0; border-bottom-left-radius:0; padding:0; text-align:right; } QToolButton#launchArrow::menu-indicator { subcontrol-origin: padding; subcontrol-position: right bottom; right:8px; bottom:5px; } QToolButton#launchArrow:hover { background:#398bd9; border-color:#62a7e8; } QToolButton#launchArrow:pressed { background:#2166a8; border-color:#398bd9; }");
-    launch->setStyleSheet("QPushButton#launchMain { background:#2878c7; color:white; border:1px solid #398bd9; border-right:0; border-top-left-radius:6px; border-bottom-left-radius:6px; border-top-right-radius:0; border-bottom-right-radius:0; font-weight:bold; padding:5px 9px; } QPushButton#launchMain:hover { background:#398bd9; border-color:#62a7e8; } QPushButton#launchMain:pressed { background:#2166a8; border-color:#398bd9; }");
+    launch->setStyleSheet("QPushButton#launchMain { background:#2878c7; color:white; border:1px solid #398bd9; border-right:0; border-top-left-radius:6px; border-bottom-left-radius:6px; border-top-right-radius:0; border-bottom-right-radius:0; font-weight:bold; font-size:14px; padding:6px 12px; } QPushButton#launchMain:hover { background:#398bd9; border-color:#62a7e8; } QPushButton#launchMain:pressed { background:#2166a8; border-color:#398bd9; }");
     auto *launchMenu = new QMenu(more);
     QAction *launchViewerAction = launchMenu->addAction("Запустить Viewer");
     QAction *launchRouteMapAction = launchMenu->addAction("Запустить карту маршрута");
@@ -2618,29 +2755,41 @@ int main(int argc, char *argv[])
         return combo;
     };
     auto *scenarioTrain = makeScenarioCombo({"Выберите поезд..."});
-    // Для генерации свободной поездки используем только cfg/trains.
-    const QString generatorTrainsDirectory = QDir(simulatorRoot).filePath("cfg/trains");
-    const QFileInfoList generatorTrainFiles = QDir(generatorTrainsDirectory).entryInfoList(
-        {"*.xml"}, QDir::Files, QDir::Name | QDir::IgnoreCase);
-    for (const QFileInfo &trainInfo : generatorTrainFiles) {
-        QFile trainFile(trainInfo.absoluteFilePath());
-        if (!trainFile.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
-        QXmlStreamReader trainXml(&trainFile);
-        QString trainTitle;
-        bool inCommon = false;
-        while (!trainXml.atEnd()) {
-            trainXml.readNext();
-            if (trainXml.isStartElement() && trainXml.name() == QStringLiteral("Common"))
-                inCommon = true;
-            else if (trainXml.isStartElement() && inCommon && trainXml.name() == QStringLiteral("Title"))
-                trainTitle = trainXml.readElementText().trimmed();
-            else if (trainXml.isEndElement() && trainXml.name() == QStringLiteral("Common"))
-                inCommon = false;
+    // Каталог поездов свободной поездки перечитывается после установки дополнений.
+    // В качестве данных хранится полный путь к XML-конфигурации.
+    auto refreshScenarioTrainCombo = [scenarioTrain, simulatorRoot]() {
+        const QString previousPath = scenarioTrain->currentData().toString();
+        const QSignalBlocker blocker(scenarioTrain);
+        scenarioTrain->clear();
+        scenarioTrain->addItem("Выберите поезд...", QString());
+
+        const QString generatorTrainsDirectory = QDir(simulatorRoot).filePath("cfg/trains");
+        const QFileInfoList generatorTrainFiles = QDir(generatorTrainsDirectory).entryInfoList(
+            {"*.xml"}, QDir::Files, QDir::Name | QDir::IgnoreCase);
+        for (const QFileInfo &trainInfo : generatorTrainFiles) {
+            QFile trainFile(trainInfo.absoluteFilePath());
+            if (!trainFile.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
+            QXmlStreamReader trainXml(&trainFile);
+            QString trainTitle;
+            bool inCommon = false;
+            while (!trainXml.atEnd()) {
+                trainXml.readNext();
+                if (trainXml.isStartElement() && trainXml.name() == QStringLiteral("Common"))
+                    inCommon = true;
+                else if (trainXml.isStartElement() && inCommon && trainXml.name() == QStringLiteral("Title"))
+                    trainTitle = trainXml.readElementText().trimmed();
+                else if (trainXml.isEndElement() && trainXml.name() == QStringLiteral("Common"))
+                    inCommon = false;
+            }
+            if (trainXml.hasError()) continue;
+            if (trainTitle.isEmpty()) trainTitle = trainInfo.completeBaseName();
+            scenarioTrain->addItem(trainTitle, trainInfo.absoluteFilePath());
         }
-        if (trainXml.hasError()) continue;
-        if (trainTitle.isEmpty()) trainTitle = trainInfo.completeBaseName();
-        scenarioTrain->addItem(trainTitle, trainInfo.absoluteFilePath());
-    }
+
+        const int previousIndex = previousPath.isEmpty() ? 0 : scenarioTrain->findData(previousPath);
+        scenarioTrain->setCurrentIndex(previousIndex >= 0 ? previousIndex : 0);
+    };
+    refreshScenarioTrainCombo();
     auto *scenarioStartPoint = makeScenarioCombo({QString()});
     auto *scenarioStartDirection = makeScenarioCombo({"Прямое", "Обратное"});
     // По умолчанию движение задано в прямом направлении.
@@ -3003,40 +3152,181 @@ int main(int argc, char *argv[])
 
     QLabel *unitDetailsTitle = nullptr;
     auto [unitDetailsPanel, unitDetailsLayout] = makeTrainPanel("ВЛ80с-1274", &unitDetailsTitle);
-    // Начальное приближение основного просмотрщика берётся из Launcher_settings
-    // файла cfg/launcher/RM_launcher.xml. Миниатюры состава используют собственный масштаб.
+    // Начальное приближение основного просмотрщика берётся из Hidden_launcher_settings
+    // файла cfg/launcher/launcher_settings.xml. Миниатюры состава используют собственный масштаб.
     float defaultCameraZoom = 2.0f;
-    const QString cameraConfigPath = QDir(simulatorRoot).filePath("cfg/launcher/RM_launcher.xml");
+    const QString cameraConfigPath = QDir(simulatorRoot).filePath("cfg/launcher/launcher_settings.xml");
     QFile cameraConfigFile(cameraConfigPath);
     if (cameraConfigFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
         const QString cameraConfigXml = QString::fromUtf8(cameraConfigFile.readAll());
         bool zoomOk = false;
         const float configuredZoom = ConfigXml::readXmlSectionValue(
-            cameraConfigXml, "Launcher_settings", "DefaultCameraZoom", "2.0").toFloat(&zoomOk);
+            cameraConfigXml, "Hidden_launcher_settings", "DefaultCameraZoom", "2.0").toFloat(&zoomOk);
         if (zoomOk && std::isfinite(configuredZoom) && configuredZoom >= 0.2f && configuredZoom <= 8.0f)
             defaultCameraZoom = configuredZoom;
         cameraConfigFile.close();
     }
+    auto *unitPreviewStack = new QStackedWidget;
     auto *unitPreview = new GltfPreviewWidget(nullptr, defaultCameraZoom);
-    unitDetailsLayout->addWidget(unitPreview, 1);
+    unitPreviewStack->addWidget(unitPreview);
+
+    // Галерея хранится отдельно для каждого конфига подвижной единицы:
+    // cfg/launcher/preview_gallery/<имя конфига без .xml>/
+    auto *unitGalleryWidget = new QWidget;
+    auto *unitGalleryLayout = new QHBoxLayout(unitGalleryWidget);
+    unitGalleryLayout->setContentsMargins(4, 4, 4, 4);
+    unitGalleryLayout->setSpacing(6);
+    unitPreviewStack->addWidget(unitGalleryWidget);
+    unitDetailsLayout->addWidget(unitPreviewStack, 1);
+
+    // Галерея создаётся заново для каждой выбранной единицы. Это исключает
+    // повторное использование виджетов и соединений от предыдущего просмотра.
+    auto galleryPage = std::make_shared<QWidget *>(unitGalleryWidget);
+    auto showUnitGallery = [galleryPage, unitPreviewStack, simulatorRoot]
+                           (const QString &configName) {
+        QWidget *oldPage = *galleryPage;
+        if (oldPage) {
+            unitPreviewStack->setCurrentIndex(0);
+            unitPreviewStack->removeWidget(oldPage);
+            oldPage->deleteLater();
+            *galleryPage = nullptr;
+        }
+
+        auto *page = new QWidget;
+        *galleryPage = page;
+        auto *layout = new QHBoxLayout(page);
+        layout->setContentsMargins(4, 4, 4, 4);
+        layout->setSpacing(6);
+        unitPreviewStack->addWidget(page);
+
+        const QString galleryDirectory = QDir(simulatorRoot).filePath(
+            QStringLiteral("cfg/launcher/preview_gallery/") + configName);
+        const QStringList imageFilters = {
+            QStringLiteral("*.png"), QStringLiteral("*.jpg"), QStringLiteral("*.jpeg"),
+            QStringLiteral("*.webp"), QStringLiteral("*.bmp")
+        };
+        QDir galleryDir(galleryDirectory);
+        const QFileInfoList imageFiles = galleryDir.entryInfoList(
+            imageFilters, QDir::Files, QDir::Name | QDir::IgnoreCase);
+
+        if (imageFiles.isEmpty()) {
+            auto *emptyLabel = new QLabel(
+                QStringLiteral("Изображения выбранной подвижной единицы отсутствуют"), page);
+            emptyLabel->setAlignment(Qt::AlignCenter);
+            emptyLabel->setWordWrap(true);
+            emptyLabel->setStyleSheet("color:#aebdce; padding:20px;");
+            layout->addWidget(emptyLabel, 1);
+            unitPreviewStack->setCurrentWidget(page);
+            return;
+        }
+
+        QStringList imagePaths;
+        for (const QFileInfo &info : imageFiles)
+            imagePaths.append(info.absoluteFilePath());
+
+        auto *previousButton = new QToolButton(page);
+        auto *nextButton = new QToolButton(page);
+        previousButton->setArrowType(Qt::LeftArrow);
+        nextButton->setArrowType(Qt::RightArrow);
+        for (QToolButton *button : {previousButton, nextButton}) {
+            button->setCursor(Qt::PointingHandCursor);
+            button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+            button->setFixedSize(34, 48);
+            button->setContentsMargins(0, 0, 0, 0);
+            button->setStyleSheet(
+                "QToolButton { color:#f1f5fa; background:rgba(25,36,49,105); "
+                "border:1px solid rgba(151,174,197,135); border-radius:6px; "
+                "padding:0px; margin:0px; }"
+                "QToolButton:hover { background:rgba(67,91,117,165); "
+                "border-color:rgba(190,216,240,210); }"
+                "QToolButton:pressed { background:rgba(25,36,49,205); }"
+                "QToolButton:disabled { color:rgba(210,222,235,100); "
+                "background:rgba(25,36,49,55); border-color:rgba(151,174,197,65); }");
+        }
+
+        // Все элементы управления являются дочерними элементами изображения.
+        // Поэтому они рисуются поверх него и не перекрывают область отрисовки.
+        auto *imageLabel = new GalleryPixmapLabel(page);
+        auto *counterLabel = new QLabel(imageLabel);
+        counterLabel->setAlignment(Qt::AlignCenter);
+        counterLabel->setStyleSheet(
+            "QLabel { color:#e7edf5; background:rgba(20,30,42,190); "
+            "border-radius:5px; padding:3px 10px; }");
+        counterLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        counterLabel->setParent(imageLabel);
+        previousButton->setParent(imageLabel);
+        nextButton->setParent(imageLabel);
+
+        auto positionGalleryOverlay = [=]() {
+            const QRect area = imageLabel->rect();
+            previousButton->setGeometry(
+                8, qMax(0, (area.height() - 48) / 2), 34, 48);
+            nextButton->setGeometry(
+                qMax(0, area.width() - 42),
+                qMax(0, (area.height() - 48) / 2), 34, 48);
+            counterLabel->adjustSize();
+            counterLabel->move(
+                qMax(0, (area.width() - counterLabel->width()) / 2),
+                qMax(0, area.height() - counterLabel->height() - 5));
+            previousButton->raise();
+            nextButton->raise();
+            counterLabel->raise();
+        };
+
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+        layout->addWidget(imageLabel, 1);
+        auto *resizeFilter = new GalleryOverlayResizeFilter(positionGalleryOverlay, imageLabel);
+        imageLabel->installEventFilter(resizeFilter);
+        positionGalleryOverlay();
+
+        auto currentIndex = std::make_shared<int>(0);
+        auto updateImage = [=]() {
+            const int count = imagePaths.size();
+            if (count <= 0) return;
+            *currentIndex = (*currentIndex % count + count) % count;
+            QPixmap pixmap(imagePaths.at(*currentIndex));
+            imageLabel->setSourcePixmap(pixmap);
+            counterLabel->setText(QStringLiteral("%1 / %2")
+                                  .arg(*currentIndex + 1).arg(count));
+            previousButton->setEnabled(count > 1);
+            nextButton->setEnabled(count > 1);
+        };
+        imageLabel->setWheelCallback([currentIndex, updateImage](int direction) {
+            *currentIndex += direction;
+            updateImage();
+        });
+        QObject::connect(previousButton, &QToolButton::clicked,
+                         page, [currentIndex, updateImage]() {
+            --(*currentIndex);
+            updateImage();
+        });
+        QObject::connect(nextButton, &QToolButton::clicked,
+                         page, [currentIndex, updateImage]() {
+            ++(*currentIndex);
+            updateImage();
+        });
+        updateImage();
+        unitPreviewStack->setCurrentWidget(page);
+    };
     auto *unitSpecs = new QLabel;
     unitSpecs->setTextFormat(Qt::RichText);
     unitSpecs->setWordWrap(true);
-    unitSpecs->setStyleSheet("QLabel { background:transparent; border:1px solid palette(mid); border-radius:6px; padding:8px; }");
-    auto setUnitSpecs = [unitSpecs](const QString &type, const QString &mass,
-                                   const QString &payloadMass, const QString &length,
-                                   const QString &axes, const QString &couplings,
-                                   const QString &wheelDiameter) {
+    // Контрастная плашка характеристик: не используем palette(mid),
+    // поскольку в некоторых темах этот цвет почти совпадает с фоном панели.
+    unitSpecs->setStyleSheet("QLabel { background:rgba(48,61,78,150); color:palette(text); border:1px solid #60758d; border-radius:6px; padding:8px; }");
+    auto setUnitSpecs = [unitSpecs](const QString &mass, const QString &payloadMass,
+                                   const QString &length, const QString &axes,
+                                   const QString &couplings, const QString &wheelDiameter) {
         const QString cellStyle = "padding:3px 10px 3px 0; vertical-align:top;";
         auto cell = [&cellStyle](const QString &label, const QString &value) {
             return QString("<td style=\"%1\">%2: %3</td>")
                 .arg(cellStyle, label.toHtmlEscaped(), value.toHtmlEscaped());
         };
         unitSpecs->setText(QString("<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\">")
-            + "<tr>" + cell("Тип", type) + cell("Масса", mass) + "</tr>"
-            + "<tr>" + cell("Масса груза", payloadMass) + cell("Длина", length) + "</tr>"
-            + "<tr>" + cell("Количество осей", axes) + cell("Тип автосцепок", couplings) + "</tr>"
-            + "<tr>" + cell("Диаметр колёс", wheelDiameter) + "<td></td></tr></table>");
+            + "<tr>" + cell("Масса", mass) + cell("Масса груза", payloadMass) + "</tr>"
+            + "<tr>" + cell("Длина", length) + cell("Количество осей", axes) + "</tr>"
+            + "<tr>" + cell("Тип автосцепок", couplings) + cell("Диаметр колёс", wheelDiameter) + "</tr></table>");
     };
     // Характеристики слева; справа по центру — галочки и вертикальная колонка кнопок.
     auto *unitSpecsOptionsRow = new QHBoxLayout;
@@ -3160,7 +3450,7 @@ int main(int argc, char *argv[])
         }
     )");
     auto makeConsistPhotoPlaceholder = [] {
-        QPixmap photo(264, 176);
+        QPixmap photo(627, 264);
         photo.fill(QColor("#202a35"));
         QPainter painter(&photo);
         painter.setRenderHint(QPainter::Antialiasing);
@@ -3169,11 +3459,11 @@ int main(int argc, char *argv[])
         gradient.setColorAt(1.0, QColor("#202a35"));
         painter.fillRect(photo.rect(), gradient);
         painter.setPen(QPen(QColor("#7892ad"), 3));
-        painter.drawRoundedRect(QRect(18, 18, 228, 140), 8, 8);
+        painter.drawRoundedRect(QRect(42, 42, 543, 180), 24, 24);
         painter.setPen(QColor("#b8c9df"));
         QFont font = painter.font();
         font.setBold(true);
-        font.setPointSize(15);
+        font.setPointSize(45);
         painter.setFont(font);
         painter.drawText(photo.rect(), Qt::AlignCenter, "ФОТО\nПОДВИЖНОЙ ЕДИНИЦЫ");
         return QIcon(photo);
@@ -3189,7 +3479,7 @@ int main(int argc, char *argv[])
             // до заполнения широкого окна и симметрично обрезаем верх/низ.
             // Так вагон занимает большую часть карточки, а ось изображения
             // остаётся строго по центру.
-            const QSize targetSize(209, 88);
+            const QSize targetSize(627, 264);
             QPixmap filled = source.scaled(targetSize, Qt::KeepAspectRatioByExpanding,
                                            Qt::SmoothTransformation);
             const int cropX = qMax(0, (filled.width() - targetSize.width()) / 2);
@@ -3197,6 +3487,9 @@ int main(int argc, char *argv[])
             QPixmap cropped = filled.copy(cropX, cropY, targetSize.width(), targetSize.height());
             const bool mirror = label->property("mirrorHorizontal").toBool();
             label->setText(QString());
+            // Храним миниатюру в 3x-разрешении, но отображаем в прежнем
+            // логическом размере 209x88 через devicePixelRatio.
+            cropped.setDevicePixelRatio(3.0);
             label->setPixmap(mirror
                 ? cropped.transformed(QTransform().scale(-1.0, 1.0), Qt::SmoothTransformation)
                 : cropped);
@@ -3263,189 +3556,64 @@ int main(int argc, char *argv[])
             cardLayout->setSpacing(0);
             cardLayout->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
 
-            if (!configPath.isEmpty() && QFileInfo::exists(configPath)) {
-                // Фиксированный контейнер не позволяет карточке менять высоту,
-                // когда GLTF-превью заменяется готовой миниатюрой.
+            {
+                // Карточки теперь берутся из cfg/launcher/cards напрямую.
+                // Имя файла должно совпадать с именем XML-конфига подвижной единицы
+                // (без расширения); поддерживаем распространённые форматы изображений.
                 auto *thumbnailContainer = new QWidget(card);
-                // Имя обязательно: setThumbnailPixmap() находит этот контейнер
-                // по цепочке родителей и скрывает оверлей после установки кадра.
                 thumbnailContainer->setObjectName("thumbnailContainer");
                 thumbnailContainer->setFixedSize(209, 88);
-                auto *thumbnailStack = new QStackedWidget(thumbnailContainer);
-                thumbnailStack->setGeometry(thumbnailContainer->rect());
-                thumbnailStack->setFixedSize(209, 88);
-                auto *thumbnailImage = new QLabel(thumbnailStack);
+                auto *thumbnailLayout = new QVBoxLayout(thumbnailContainer);
+                thumbnailLayout->setContentsMargins(0, 0, 0, 0);
+                thumbnailLayout->setSpacing(0);
+
+                auto *thumbnailImage = new QLabel(thumbnailContainer);
                 thumbnailImage->setFixedSize(209, 88);
-                thumbnailImage->setProperty("mirrorHorizontal", mirrorThumbnail);
                 thumbnailImage->setAlignment(Qt::AlignCenter);
-                thumbnailImage->setStyleSheet("background:#202a35; border:1px solid #52657d; border-radius:5px;");
-                thumbnailStack->addWidget(thumbnailImage);
-                cardLayout->addWidget(thumbnailContainer, 0, Qt::AlignHCenter);
+                thumbnailImage->setStyleSheet("background:transparent; border:0;");
+                thumbnailImage->setProperty("mirrorHorizontal", mirrorThumbnail);
 
-                // Общий оверлей занимает всю широкую область миниатюры, а не
-                // только исходные 132 px OpenGL-рендерера. Поэтому надпись и
-                // индикатор загрузки всегда находятся точно по центру карточки.
-                auto *loadingOverlay = new QWidget(thumbnailContainer);
-                loadingOverlay->setObjectName("thumbnailLoadingOverlay");
-                loadingOverlay->setGeometry(thumbnailContainer->rect());
-                loadingOverlay->setStyleSheet("background:rgba(32,42,53,220); border:0;");
-                auto *loadingLayout = new QVBoxLayout(loadingOverlay);
-                loadingLayout->setContentsMargins(8, 8, 8, 8);
-                loadingLayout->setSpacing(7);
-                loadingLayout->addStretch(1);
-                auto *loadingText = new QLabel(QStringLiteral("Загрузка модели…"), loadingOverlay);
-                loadingText->setAlignment(Qt::AlignCenter);
-                loadingText->setStyleSheet("color:#d5e2f2; background:transparent; border:0; font-size:13px; font-weight:600;");
-                loadingLayout->addWidget(loadingText);
-                auto *loadingBar = new QProgressBar(loadingOverlay);
-                loadingBar->setObjectName("thumbnailLoadingProgress");
-                loadingBar->setRange(0, 0);
-                loadingBar->setTextVisible(false);
-                loadingBar->setFixedSize(132, 7);
-                loadingBar->setStyleSheet("QProgressBar { background:#303b49; border:0; border-radius:3px; } QProgressBar::chunk { background:#3294df; border-radius:3px; }");
-                loadingLayout->addWidget(loadingBar, 0, Qt::AlignHCenter);
-                loadingLayout->addStretch(1);
-                loadingOverlay->raise();
-
-                auto &imageCache = GltfPreviewWidget::thumbnailCache();
-                auto &pending = GltfPreviewWidget::pendingThumbnails();
-                auto cachedImage = imageCache.constFind(thumbnailKey);
-                if (cachedImage == imageCache.constEnd()) {
-                    // Сначала проверяем постоянный PNG-кэш в cfg/launcher/cards.
-                    // QPixmap создаётся здесь, в GUI-потоке.
-                    QPixmap diskCachedPixmap;
-                    if (QFileInfo::exists(thumbnailKey) && diskCachedPixmap.load(thumbnailKey)) {
-                        imageCache.insert(thumbnailKey, diskCachedPixmap);
-                        cachedImage = imageCache.constFind(thumbnailKey);
+                const QString cardsDirectory = QDir(simulatorRoot).filePath(
+                    QStringLiteral("cfg/launcher/cards"));
+                const QStringList imageExtensions = {
+                    QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
+                    QStringLiteral("webp"), QStringLiteral("bmp"), QStringLiteral("gif")
+                };
+                QString cardImagePath;
+                for (const QString &extension : imageExtensions) {
+                    const QString candidate = QDir(cardsDirectory).filePath(
+                        unitName + QLatin1Char('.') + extension);
+                    if (QFileInfo::exists(candidate) && QFileInfo(candidate).isFile()) {
+                        cardImagePath = candidate;
+                        break;
                     }
                 }
-                if (cachedImage != imageCache.constEnd()) {
-                    setThumbnailPixmap(thumbnailImage, *cachedImage);
-                    thumbnailStack->setCurrentWidget(thumbnailImage);
-                } else if (pending.contains(thumbnailKey)) {
-                    pending[thumbnailKey].append(QPointer<QLabel>(thumbnailImage));
-                    thumbnailStack->setCurrentWidget(thumbnailImage);
+
+                QPixmap cardPixmap;
+                if (!cardImagePath.isEmpty() && cardPixmap.load(cardImagePath)) {
+                    // Храним/показываем изображение в 3x-разрешении при прежнем
+                    // логическом размере области карточки 209x88.
+                    const QSize targetSize(627, 264);
+                    QPixmap filled = cardPixmap.scaled(targetSize,
+                        Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+                    const int cropX = qMax(0, (filled.width() - targetSize.width()) / 2);
+                    const int cropY = qMax(0, (filled.height() - targetSize.height()) / 2);
+                    QPixmap cropped = filled.copy(cropX, cropY,
+                        targetSize.width(), targetSize.height());
+                    cropped.setDevicePixelRatio(3.0);
+                    if (mirrorThumbnail)
+                        cropped = cropped.transformed(QTransform().scale(-1.0, 1.0),
+                                                      Qt::SmoothTransformation);
+                    thumbnailImage->setPixmap(cropped);
                 } else {
-                    pending.insert(thumbnailKey, {QPointer<QLabel>(thumbnailImage)});
-                    auto *renderer = new GltfPreviewWidget(thumbnailStack);
-                    renderer->setFixedSize(132, 88);
-                    renderer->setThumbnailMode();
-                    thumbnailStack->addWidget(renderer);
-                    thumbnailStack->setCurrentWidget(renderer);
-                    // Для каждой уникальной модели создаётся только один OpenGL-рендерер.
-                    // После первого кадра его изображение становится общим для всех карточек.
-                    renderer->setProperty("thumbnailCaptureStarted", false);
-                    QObject::connect(renderer, &QOpenGLWidget::frameSwapped, renderer,
-                        [renderer, thumbnailKey, thumbnailImage, thumbnailStack, setThumbnailPixmap]() {
-                            if (!renderer || renderer->isLoading() ||
-                                renderer->property("thumbnailCaptureStarted").toBool())
-                                return;
-                            renderer->setProperty("thumbnailCaptureStarted", true);
-                            QPointer<GltfPreviewWidget> safeRenderer(renderer);
-                            QPointer<QLabel> safeImage(thumbnailImage);
-                            // Захватываем кадр с небольшой задержкой: сразу после frameSwapped
-                            // некоторые драйверы ещё возвращают пустой framebuffer.
-                            auto capture = std::make_shared<std::function<void(int)>>();
-                            QPointer<QStackedWidget> safeStack(thumbnailStack);
-                            *capture = [safeRenderer, safeImage, safeStack, thumbnailKey, capture, setThumbnailPixmap](int attempt) {
-                                if (!safeRenderer) return;
-                                const QPixmap pixmap = QPixmap::fromImage(safeRenderer->grabFramebuffer())
-                                    .scaled(132, 88, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                                if (pixmap.isNull()) {
-                                    if (attempt < 20) {
-                                        QTimer::singleShot(50, safeRenderer, [capture, attempt]() {
-                                            (*capture)(attempt + 1);
-                                        });
-                                    }
-                                    return;
-                                }
-                                auto &cache = GltfPreviewWidget::thumbnailCache();
-                                cache.insert(thumbnailKey, pixmap);
-                                // Сохраняем исходную (не отражённую) миниатюру атомарно.
-                                // При следующем запуске OpenGL-рендеринг для этой модели не нужен.
-                                const QString cacheDirectory = QFileInfo(thumbnailKey).absolutePath();
-                                if (QDir().mkpath(cacheDirectory)) {
-                                    QSaveFile cacheFile(thumbnailKey);
-                                    if (cacheFile.open(QIODevice::WriteOnly) &&
-                                        pixmap.save(&cacheFile, "PNG")) {
-                                        cacheFile.commit();
-                                    } else {
-                                        cacheFile.cancelWriting();
-                                    }
-                                }
-                                if (safeImage) {
-                                    setThumbnailPixmap(safeImage, pixmap);
-                                    if (safeStack) safeStack->setCurrentWidget(safeImage);
-                                    safeRenderer->hide();
-                                    safeRenderer->deleteLater();
-                                }
-                                auto &waiting = GltfPreviewWidget::pendingThumbnails();
-                                const auto labels = waiting.take(thumbnailKey);
-                                for (const auto &label : labels)
-                                    if (label) setThumbnailPixmap(label, pixmap);
-                            };
-                            QTimer::singleShot(50, renderer, [capture]() { (*capture)(0); });
-                        });
-                    renderer->loadConfigSceneAsync(configPath, modelsRoot, ktxPath);
-
-                    // QOpenGLWidget внутри карточки QListWidget может не получить
-                    // frameSwapped (например, пока карточка была скрыта/перестраивалась).
-                    // Не оставляем в таком случае пустую миниатюру и вечную запись pending.
-                    QPointer<GltfPreviewWidget> timeoutRenderer(renderer);
-                    QPointer<QLabel> timeoutImage(thumbnailImage);
-                    QPointer<QStackedWidget> timeoutStack(thumbnailStack);
-                    // Отсчёт ожидания не должен превращаться в заглушку, пока вкладка
-                    // «Поезда» скрыта: QOpenGLWidget в скрытой странице может не получить
-                    // frameSwapped до фактического показа страницы.
-                    auto timeoutCheck = std::make_shared<std::function<void()>>();
-                    auto visibleRetries = std::make_shared<int>(0);
-                    *timeoutCheck = [timeoutRenderer, timeoutImage, timeoutStack, thumbnailKey,
-                                     trainsPage, consistPhotoPlaceholder, setThumbnailPixmap,
-                                     timeoutCheck, visibleRetries]() {
-                        if (!timeoutRenderer || !timeoutImage || !timeoutStack ||
-                            !timeoutImage->pixmap(Qt::ReturnByValue).isNull())
-                            return;
-
-                        if (!trainsPage || !trainsPage->isVisible() ||
-                            !timeoutRenderer->isVisible()) {
-                            QTimer::singleShot(2000, trainsPage ? trainsPage : timeoutRenderer,
-                                [timeoutCheck]() { (*timeoutCheck)(); });
-                            return;
-                        }
-
-                        // Страница уже видима: даём OpenGL ещё время выдать первый кадр.
-                        if ((*visibleRetries)++ == 0) {
-                            timeoutRenderer->update();
-                            QTimer::singleShot(5000, timeoutRenderer,
-                                [timeoutCheck]() { (*timeoutCheck)(); });
-                            return;
-                        }
-
-                        // Заглушка допустима только после ожидания на реально видимой странице.
-                        setThumbnailPixmap(timeoutImage,
-                            consistPhotoPlaceholder.pixmap(QSize(132, 88)));
-                        timeoutStack->setCurrentWidget(timeoutImage);
-                        auto &waiting = GltfPreviewWidget::pendingThumbnails();
-                        const auto labels = waiting.take(thumbnailKey);
-                        const QPixmap fallback = consistPhotoPlaceholder.pixmap(QSize(132, 88));
-                        for (const auto &label : labels) {
-                            if (label && label != timeoutImage)
-                                setThumbnailPixmap(label, fallback);
-                        }
-                        timeoutRenderer->hide();
-                        timeoutRenderer->deleteLater();
-                    };
-                    QTimer::singleShot(20000, trainsPage,
-                        [timeoutCheck]() { (*timeoutCheck)(); });
+                    thumbnailImage->setText(QStringLiteral("Нет изображения подвижной единицы"));
+                    thumbnailImage->setWordWrap(true);
+                    thumbnailImage->setStyleSheet(
+                        "color:#aebdce; background:transparent; border:0; font-size:11px;");
                 }
-            } else {
-                auto *placeholder = new QLabel(card);
-                placeholder->setFixedSize(132, 88);
-                placeholder->setProperty("mirrorHorizontal", mirrorThumbnail);
-                placeholder->setAlignment(Qt::AlignCenter);
-                setThumbnailPixmap(placeholder, consistPhotoPlaceholder.pixmap(QSize(132, 88)));
-                placeholder->setStyleSheet("background:#202a35; border:1px solid #52657d; border-radius:5px;");
-                cardLayout->addWidget(placeholder, 0, Qt::AlignHCenter);
+
+                thumbnailLayout->addWidget(thumbnailImage);
+                cardLayout->addWidget(thumbnailContainer, 0, Qt::AlignHCenter);
             }
 
             auto *nameLabel = new QLabel(card);
@@ -3695,10 +3863,11 @@ int main(int argc, char *argv[])
     createdTrains->setCurrentRow(createdTrains->count() > 0 ? 0 : -1);
     units->setCurrentRow(units->count() > 0 ? 0 : -1);
     
-    setUnitSpecs("Подвижная единица", "—", "—", "—", "—", "—", "—");
+    setUnitSpecs("—", "—", "—", "—", "—", "—");
     updateConsistInfo();
 
-    auto updateUnitPreview = [unitPreview, unitDetailsTitle, setUnitSpecs, simulatorRoot](QListWidgetItem *item) {
+    auto updateUnitPreview = [unitPreview, unitPreviewStack, showUnitGallery,
+                              unitDetailsTitle, setUnitSpecs, simulatorRoot](QListWidgetItem *item) {
         if (!item) return;
         const QVariantMap unitData = item->data(Qt::UserRole).toMap();
         const QString configName = unitData.value("configName", item->text()).toString();
@@ -3706,7 +3875,6 @@ int main(int argc, char *argv[])
         unitDetailsTitle->setText(configName);
 
         // Характеристики берём из конфига Vehicle, независимо от наличия 3D-модели.
-        QString unitType = configName;
         QString unitMass = "—";
         QString unitPayloadMass = "—";
         QString unitLength = "—";
@@ -3716,7 +3884,6 @@ int main(int argc, char *argv[])
         QFile vehicleConfigFile(configPath);
         if (vehicleConfigFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
             QXmlStreamReader vehicleXml(&vehicleConfigFile);
-            QString parsedType;
             QString parsedMass;
             QString parsedPayloadMass;
             QString parsedLength;
@@ -3728,8 +3895,7 @@ int main(int argc, char *argv[])
                 vehicleXml.readNext();
                 if (!vehicleXml.isStartElement()) continue;
                 const QString tag = vehicleXml.name().toString();
-                if (tag == QStringLiteral("Type") ||
-                    tag == QStringLiteral("EmptyMass") ||
+                if (tag == QStringLiteral("EmptyMass") ||
                     tag == QStringLiteral("PayloadMass") ||
                     tag == QStringLiteral("Length") ||
                     tag == QStringLiteral("NumAxis") ||
@@ -3737,8 +3903,7 @@ int main(int argc, char *argv[])
                     tag == QStringLiteral("CouplingModule") ||
                     tag == QStringLiteral("WheelDiameter")) {
                     const QString value = vehicleXml.readElementText().trimmed();
-                    if (tag == QStringLiteral("Type")) parsedType = value;
-                    else if (tag == QStringLiteral("EmptyMass")) parsedMass = value;
+                    if (tag == QStringLiteral("EmptyMass")) parsedMass = value;
                     else if (tag == QStringLiteral("PayloadMass")) parsedPayloadMass = value;
                     else if (tag == QStringLiteral("Length")) parsedLength = value;
                     else if (tag == QStringLiteral("NumAxis")) parsedAxes = value;
@@ -3748,7 +3913,6 @@ int main(int argc, char *argv[])
                 }
             }
             if (!vehicleXml.hasError()) {
-                if (!parsedType.isEmpty()) unitType = parsedType;
                 bool ok = false;
                 const double massKg = parsedMass.toDouble(&ok);
                 if (ok) unitMass = QString::number(massKg / 1000.0, 'f', 1) + " т";
@@ -3766,14 +3930,30 @@ int main(int argc, char *argv[])
                 if (ok) unitWheelDiameter = QString::number(wheelMeters, 'f', 3) + " м";
             }
         }
-        setUnitSpecs(unitType, unitMass, unitPayloadMass, unitLength,
+        setUnitSpecs(unitMass, unitPayloadMass, unitLength,
                      unitAxes, unitCouplings, unitWheelDiameter);
 
         // Загружаем все активные блоки Model, кроме четырёх служебных исключений.
         // Смещения и повороты каждого элемента берутся из его XML-блока.
-        const QString modelsRoot = QDir(simulatorRoot).filePath("data/models");
-        unitPreview->loadConfigSceneAsync(configPath, modelsRoot,
-            QDir(simulatorRoot).filePath("bin/ktx.exe"));
+        const QString overviewConfigPath = QDir(simulatorRoot).filePath(
+            "cfg/launcher/launcher_settings.xml");
+        QString overviewMode = QStringLiteral("3d");
+        QFile overviewConfigFile(overviewConfigPath);
+        if (overviewConfigFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QString overviewXml = QString::fromUtf8(overviewConfigFile.readAll());
+            overviewMode = ConfigXml::readXmlSectionValue(
+                overviewXml, "Launcher_settings", "UnitOverviewMode", "3d").trimmed().toLower();
+        }
+
+        if (overviewMode == QStringLiteral("gallery")) {
+            showUnitGallery(QFileInfo(configPath).completeBaseName());
+            unitPreviewStack->setCurrentIndex(1);
+        } else {
+            unitPreviewStack->setCurrentIndex(0);
+            const QString modelsRoot = QDir(simulatorRoot).filePath("data/models");
+            unitPreview->loadConfigSceneAsync(configPath, modelsRoot,
+                QDir(simulatorRoot).filePath("bin/ktx.exe"));
+        }
     };
     auto updateConsistUnitPreview = [updateUnitPreview, simulatorRoot, emptyLoadCheck,
                                      reverseOrientationCheck, brakeShoesCheck](QListWidgetItem *item) {
@@ -3832,7 +4012,11 @@ int main(int argc, char *argv[])
     // после установки/удаления ядра или дополнения без перезапуска приложения.
     auto refreshSimulatorContent = [simulatorRoot, createdTrains, units, routeSelector,
                                     createdTrainSearch, unitSearch, loadedTrain,
-                                    consistStrip, consistInfo, updateConsistInfo]() {
+                                    consistStrip, consistInfo, updateConsistInfo,
+                                    refreshScenarioTrainCombo]() {
+        // Главная страница использует отдельный список поездов для свободной поездки.
+        // Синхронизируем его с cfg/trains вместе с каталогом на вкладке «Поезда».
+        refreshScenarioTrainCombo();
         const QString trainFilter = createdTrainSearch->text();
         const QString unitFilter = unitSearch->text();
         *loadedTrain = nullptr;
@@ -4643,6 +4827,7 @@ int main(int argc, char *argv[])
     officialStatusLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     officialServerRowLayout->addWidget(officialStatusLabel);
     serverList->setItemWidget(officialItem, officialServerRow);
+    officialItem->setHidden(!showOfficialServer);
 
     const QString savedServersPath = QDir(simulatorRoot).filePath("cfg/saved-servers.xml");
     auto appendSavedServerToList = [serverList](const SavedMultiplayerServer &server) {
@@ -5292,8 +5477,9 @@ int main(int argc, char *argv[])
     QList<std::function<void()>> resetActions;
     QList<std::function<void()>> applyActions;
     QComboBox *interfaceLanguageCombo = nullptr;
+    QComboBox *unitOverviewCombo = nullptr;
     QVBoxLayout *videoBodyLayout = nullptr;
-    const QString launcherConfigPath = QDir(simulatorRoot).filePath("cfg/launcher/RM_launcher.xml");
+    const QString launcherConfigPath = QDir(simulatorRoot).filePath("cfg/launcher/launcher_settings.xml");
     const QStringList settingsNames = {"Основное", "Язык", "Внешний вид", "Видео", "Графика", "Интерфейс", "Сеть"};
     const QList<QStyle::StandardPixmap> settingsIcons = {
         QStyle::SP_ComputerIcon,
@@ -5408,14 +5594,14 @@ int main(int argc, char *argv[])
             auto *autoStartRouteMap = new GraphicsCheckBox("Автоматический запуск карты маршрута");
             autoStartViewer->setObjectName("autoStartViewerSetting");
             autoStartRouteMap->setObjectName("autoStartRouteMapSetting");
-            const QString launcherXmlPath = QDir(simulatorRoot).filePath("cfg/launcher/RM_launcher.xml");
+            const QString launcherXmlPath = QDir(simulatorRoot).filePath("cfg/launcher/launcher_settings.xml");
             QFile launcherConfigFile(launcherXmlPath);
             QString launcherConfigXml;
             if (launcherConfigFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
                 launcherConfigXml = QString::fromUtf8(launcherConfigFile.readAll());
                 launcherConfigFile.close();
             } else {
-                // При запуске лаунчера отсутствие RM_launcher.xml допустимо:
+                // При запуске лаунчера отсутствие launcher_settings.xml допустимо:
                 // используем значения по умолчанию и не показываем предупреждение.
                 // Файл будет создан при сохранении настроек.
             }
@@ -5602,15 +5788,18 @@ int main(int argc, char *argv[])
             appearanceLayout->addWidget(appearanceGroup);
             appearanceLayout->addStretch(1);
 
-            resetCurrentSettings = [themeCombo] {
+            resetCurrentSettings = [themeCombo, &unitOverviewCombo] {
                 themeCombo->setCurrentIndex(0);
+                if (unitOverviewCombo) unitOverviewCombo->setCurrentIndex(0);
             };
             // Оформление применяется при старте и при каждом нажатии «Применить».
-            applyCurrentSettings = [themeCombo, &window, &app, launcherConfigPath, appearancePage, journalContent] {
+            applyCurrentSettings = [themeCombo, &unitOverviewCombo, &window, &app, launcherConfigPath, appearancePage, journalContent] {
                 static const QStringList themeCodes = {"dark", "light", "systemic", "midnight", "corporate"};
                 const int themeIndex = qBound(0, themeCombo->currentIndex(), themeCodes.size() - 1);
                 QHash<QString, QString> values;
                 values.insert("DesignTheme", themeCodes.at(themeIndex));
+                values.insert("UnitOverviewMode", (unitOverviewCombo && unitOverviewCombo->currentIndex() == 1)
+                    ? "gallery" : "3d");
                 QString error;
                 if (!ConfigXml::writeLauncherSettings(launcherConfigPath, values, &error)) {
                     QMessageBox::warning(appearancePage, "Настройки Launcher", error);
@@ -5987,6 +6176,9 @@ int main(int argc, char *argv[])
                         QPushButton:pressed, QToolButton:pressed { background-color:#c0934b; color:#1b150e; }
                         QPushButton#primary, QPushButton#launchMain { background-color:#9b7138; color:#fff2d6; border:1px solid #d2a65c; }
                         QPushButton#primary:hover, QPushButton#launchMain:hover { background-color:#bd914d; color:#fff8e9; border-color:#f0cc83; }
+                        QPushButton#documentationOpenButton { background:#8d672f; color:#fff2d6; border:1px solid #c69a54; border-radius:7px; padding:8px 18px; font-weight:700; }
+                        QPushButton#documentationOpenButton:hover { background:#bd914d; color:#fff8e9; border-color:#f0cc83; }
+                        QPushButton#documentationOpenButton:pressed { background:#705026; border-color:#d2a65c; }
                         QPushButton#navButton, QPushButton#settingsNavButton { background:transparent; color:#e7d5b6; border:1px solid transparent; }
                         QPushButton#navButton:hover, QPushButton#settingsNavButton:hover { background:#382a1b; border:1px solid #8e6938; color:#fff0d0; }
                         QPushButton#navButton:checked, QPushButton#settingsNavButton:checked { background:#594126; border:1px solid #c49a58; color:#fff0d0; }
@@ -6030,7 +6222,10 @@ int main(int argc, char *argv[])
                         QPushButton, QToolButton { background:#ffffff; color:#263544; border:1px solid #aeb9c4; border-radius:6px; padding:7px 14px; font-weight:600; }
                         QPushButton:hover, QToolButton:hover { background:#fbeaec; color:#a91822; border:1px solid #c51f2b; }
                         QPushButton:pressed, QToolButton:pressed, QPushButton#primary, QPushButton#launchMain { background:#c51f2b; color:#ffffff; border:1px solid #a91822; }
-                        QPushButton:disabled { background:#e1e5e9; color:#8a959f; border:1px solid #cbd2d9; }
+                        QPushButton#documentationOpenButton { background:#c51f2b; color:#ffffff; border:1px solid #a91822; border-radius:6px; padding:8px 18px; font-weight:700; }
+                        QPushButton#documentationOpenButton:hover { background:#e13b47; color:#ffffff; border-color:#f07880; }
+                        QPushButton#documentationOpenButton:pressed { background:#991923; border-color:#7f121b; }
+                        QPushButton#navButton { background:#e1e5e9; color:#8a959f; border:1px solid #cbd2d9; }
                         QPushButton#navButton, QPushButton#settingsNavButton { background:transparent; color:#263544; border:1px solid transparent; }
                         QPushButton#navButton:hover, QPushButton#settingsNavButton:hover { background:#fbeaec; color:#a91822; border:1px solid #e6a3a8; }
                         QPushButton#navButton:checked, QPushButton#settingsNavButton:checked { background:#c51f2b; color:#ffffff; border:1px solid #a91822; }
@@ -6675,10 +6870,15 @@ int main(int argc, char *argv[])
             sunColorValue->setTextInteractionFlags(Qt::TextSelectableByMouse);
             QColor sunColor(255, 255, 255);
             auto updateSunColorControls = [sunColorButton, sunColorValue](const QColor &color) {
+                // Используем тот же способ оформления, что и для общего освещения:
+                // без зависимости от селектора objectName и каскада QSS.
+                sunColorButton->setAutoFillBackground(true);
                 sunColorButton->setStyleSheet(QStringLiteral(
-                    "QPushButton#sunColorButton { background-color:%1; border:1px solid #718ba5; border-radius:6px; }"
-                    "QPushButton#sunColorButton:hover { border:2px solid #75baf0; }").arg(color.name()));
+                    "QPushButton { background-color: rgb(%1,%2,%3); border:1px solid #718ba5; border-radius:6px; }"
+                    "QPushButton:hover { border:2px solid #75baf0; }")
+                    .arg(color.red()).arg(color.green()).arg(color.blue()));
                 sunColorValue->setText(color.name().toUpper());
+                sunColorButton->update();
             };
             auto *sunColorRow = new QWidget;
             sunColorRow->setObjectName("sunColorRow");
@@ -6766,54 +6966,66 @@ int main(int argc, char *argv[])
                     ? ambientIntensityMatch.captured(1).trimmed().toDouble(&ambientIntensityOk) : 0.5;
                 ambientIntensity->setValue(ambientIntensityOk ? qBound(0.0, ambientIntensityValue, 10.0) : 0.5);
 
-                QColor color(255, 255, 255);
-                const QRegularExpression colorRx(QStringLiteral("<SunColor\\b[^>]*>([\\s\\S]*?)</SunColor>"));
-                const auto colorMatch = colorRx.match(xml);
-                if (colorMatch.hasMatch()) {
-                    const QStringList channels = colorMatch.captured(1).trimmed().split(
-                        QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
-                    if (channels.size() == 3) {
-                        bool okR = false, okG = false, okB = false;
-                        const double r = channels[0].toDouble(&okR);
-                        const double g = channels[1].toDouble(&okG);
-                        const double b = channels[2].toDouble(&okB);
-                        if (okR && okG && okB && r >= 0.0 && r <= 1.0 &&
-                            g >= 0.0 && g <= 1.0 && b >= 0.0 && b <= 1.0) {
-                            color.setRgb(qRound(r * 255.0), qRound(g * 255.0), qRound(b * 255.0));
+                // Читаем цвета из XML в нескольких распространённых форматах:
+                // нормализованные каналы 0..1, целые RGB 0..255, #RRGGBB,
+                // а также значения, разделённые пробелами, запятыми или точкой с запятой.
+                auto readColorTag = [&xml](const QString &tag, const QColor &fallback) {
+                    const QRegularExpression tagRx(
+                        QStringLiteral("<%1\\b[^>]*>([\\s\\S]*?)</%1>")
+                            .arg(QRegularExpression::escape(tag)),
+                        QRegularExpression::CaseInsensitiveOption);
+                    const auto match = tagRx.match(xml);
+                    if (!match.hasMatch()) return fallback;
+
+                    const QString raw = match.captured(1).trimmed();
+                    const QColor namedColor(raw);
+                    if (namedColor.isValid()) return namedColor;
+
+                    QStringList tokens;
+                    // В формате с запятыми-разделителями запятая не является
+                    // десятичным разделителем; десятичные значения с запятой
+                    // поддерживаем, если каналы разделены пробелом/точкой с запятой.
+                    if (raw.contains(';')) {
+                        tokens = raw.split(';', Qt::SkipEmptyParts);
+                    } else if (raw.contains(QRegularExpression(QStringLiteral("\\s")))) {
+                        tokens = raw.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+                        for (QString &token : tokens) {
+                            token = token.trimmed();
+                            while (token.endsWith(',')) token.chop(1);
+                        }
+                    } else {
+                        tokens = raw.split(',', Qt::SkipEmptyParts);
+                    }
+                    if (tokens.size() != 3) return fallback;
+
+                    double channels[3] = {0.0, 0.0, 0.0};
+                    bool allValid = true;
+                    for (int i = 0; i < 3; ++i) {
+                        QString token = tokens[i].trimmed();
+                        if (token.contains(',') && !token.contains('.')) token.replace(',', '.');
+                        bool ok = false;
+                        channels[i] = token.toDouble(&ok);
+                        if (!ok || channels[i] < 0.0 || channels[i] > 255.0) {
+                            allValid = false;
+                            break;
                         }
                     }
-                }
+                    if (!allValid) return fallback;
+
+                    const bool normalized = channels[0] <= 1.0 &&
+                                            channels[1] <= 1.0 &&
+                                            channels[2] <= 1.0;
+                    if (normalized) {
+                        return QColor::fromRgbF(channels[0], channels[1], channels[2]);
+                    }
+                    return QColor(qRound(channels[0]), qRound(channels[1]), qRound(channels[2]));
+                };
+
+                const QColor color = readColorTag(QStringLiteral("SunColor"), QColor(255, 255, 255));
                 sunColorButton->setProperty("sunColor", color);
                 updateSunColorControls(color);
 
-                QColor ambientColor(255, 255, 255);
-                const QRegularExpression ambientColorRx(QStringLiteral("<AmbientColor\\b[^>]*>([\\s\\S]*?)</AmbientColor>"),
-                                                        QRegularExpression::CaseInsensitiveOption);
-                const auto ambientColorMatch = ambientColorRx.match(xml);
-                if (ambientColorMatch.hasMatch()) {
-                    QString rawColor = ambientColorMatch.captured(1).trimmed();
-                    // Основной формат конфига — три RGB-канала через пробел.
-                    // Разбираем ровно три числовых значения, поддерживая точку и запятую
-                    // в качестве десятичного разделителя.
-                    const QRegularExpression numberRx(QStringLiteral("[-+]?(?:\\d+(?:[.,]\\d*)?|[.,]\\d+)"));
-                    auto numberIt = numberRx.globalMatch(rawColor);
-                    double channels[3] = {1.0, 1.0, 1.0};
-                    int count = 0;
-                    bool valid = true;
-                    while (numberIt.hasNext()) {
-                        const QString token = numberIt.next().captured().replace(',', '.');
-                        bool ok = false;
-                        const double value = token.toDouble(&ok);
-                        if (!ok || value < 0.0 || value > 1.0 || count >= 3) {
-                            valid = false;
-                            break;
-                        }
-                        channels[count++] = value;
-                    }
-                    if (valid && count == 3) {
-                        ambientColor = QColor::fromRgbF(channels[0], channels[1], channels[2]);
-                    }
-                }
+                const QColor ambientColor = readColorTag(QStringLiteral("AmbientColor"), QColor(255, 255, 255));
                 ambientColorButton->setProperty("ambientColor", ambientColor);
                 updateAmbientColorControls(ambientColor);
 
@@ -7045,7 +7257,7 @@ int main(int argc, char *argv[])
             auto *updatesGroup = createNetworkPanel("Обновления", "networkUpdatesPanel");
             auto *updatesLayout = qobject_cast<QVBoxLayout *>(updatesGroup->layout());
             auto *autoUpdates = new GraphicsCheckBox("Проверять наличие обновлений автоматически");
-            // Настройка автоматической проверки хранится в RM_launcher.xml.
+            // Настройка автоматической проверки хранится в launcher_settings.xml.
             {
                 QFile configFile(launcherConfigPath);
                 QString configXml;
@@ -7068,7 +7280,7 @@ int main(int argc, char *argv[])
             downloadServer->addItems({"GitHub", "Codeberg"});
             downloadServer->setCurrentIndex(0);
             downloadServer->setMinimumHeight(34);
-            // Источник релизов симулятора, дополнений и инструментов хранится в RM_launcher.xml.
+            // Источник релизов симулятора, дополнений и инструментов хранится в launcher_settings.xml.
             {
                 QFile configFile(launcherConfigPath);
                 QString configXml;
@@ -7356,6 +7568,31 @@ int main(int argc, char *argv[])
 
         moveComboRow(languagePanel);
         moveComboRow(appearancePanel);
+
+        // Режим обзора подвижных единиц находится в той же плашке,
+        // что и тема/язык, и сохраняется в launcher_settings.xml.
+        unitOverviewCombo = new MainSettingsComboBox(combinedPanel);
+        unitOverviewCombo->addItems({"3D-модель", "Галерея"});
+        unitOverviewCombo->setMinimumHeight(34);
+        QString overviewConfigXml;
+        QFile overviewConfigFile(launcherConfigPath);
+        if (overviewConfigFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            overviewConfigXml = QString::fromUtf8(overviewConfigFile.readAll());
+            overviewConfigFile.close();
+        }
+        const QString savedOverviewMode = ConfigXml::readXmlSectionValue(
+            overviewConfigXml, "Launcher_settings", "UnitOverviewMode", "3d").trimmed().toLower();
+        unitOverviewCombo->setCurrentIndex(savedOverviewMode == "gallery" ? 1 : 0);
+        auto *overviewRow = new QHBoxLayout;
+        overviewRow->setSpacing(14);
+        auto *overviewLabel = new QLabel("Обзор подвижных единиц", combinedPanel);
+        overviewLabel->setAutoFillBackground(false);
+        overviewLabel->setAttribute(Qt::WA_StyledBackground, false);
+        overviewLabel->setStyleSheet("background:transparent; color:#e7edf5; border:0; padding:0;");
+        overviewRow->addWidget(overviewLabel);
+        overviewRow->addStretch(1);
+        overviewRow->addWidget(unitOverviewCombo);
+        combinedLayout->addLayout(overviewRow);
 
         if (mainLayout) {
             const int stretchIndex = qMax(0, mainLayout->count() - 1);
@@ -7653,8 +7890,38 @@ int main(int argc, char *argv[])
             documentRow->addWidget(documentIcon);
             documentRow->addLayout(documentText, 1);
             auto *openDocumentButton = new QPushButton("Открыть");
-            openDocumentButton->setObjectName("primary");
-            openDocumentButton->setMinimumWidth(110);
+            openDocumentButton->setObjectName("documentationOpenButton");
+            openDocumentButton->setEnabled(true);
+            openDocumentButton->setCursor(Qt::PointingHandCursor);
+            openDocumentButton->setFocusPolicy(Qt::NoFocus);
+            openDocumentButton->setMinimumSize(118, 38);
+            // Локальный стиль не позволяет общим стилям темы сделать подпись кнопки
+            // малоконтрастной или визуально похожей на отключённую.
+            openDocumentButton->setStyleSheet(R"(
+                QPushButton#documentationOpenButton {
+                    background-color:#287fbd;
+                    color:#ffffff;
+                    border:1px solid #78b9e8;
+                    border-radius:7px;
+                    padding:8px 18px;
+                    font-weight:700;
+                }
+                QPushButton#documentationOpenButton:hover {
+                    background-color:#43a5e8;
+                    color:#ffffff;
+                    border:1px solid #b5e0ff;
+                }
+                QPushButton#documentationOpenButton:pressed {
+                    background-color:#155b91;
+                    color:#ffffff;
+                    border:1px solid #8bcaff;
+                }
+                QPushButton#documentationOpenButton:disabled {
+                    background-color:#354454;
+                    color:#d5e0eb;
+                    border:1px solid #71869b;
+                }
+            )");
             const QString documentPath = documentInfo.absoluteFilePath();
             QObject::connect(openDocumentButton, &QPushButton::clicked, documentationPage,
                              [documentPath, documentationPage] {
@@ -7820,7 +8087,7 @@ int main(int argc, char *argv[])
     availableAddonsScroll->setWidget(availableAddonsContent);
     downloadsPanelLayout->addWidget(availableAddonsScroll, 1);
 
-    // Локальный реестр лаунчера хранится рядом с RM_launcher.xml.
+    // Локальный реестр лаунчера хранится рядом с launcher_settings.xml.
     const QString registryPath = QDir(simulatorRoot).filePath("cfg/launcher/installed_rrs.json");
     // Однократный перенос реестра со старого пути для сохранения истории установок.
     const QString legacyRegistryPath = QDir(simulatorRoot).filePath("cfg/installed_rrs.json");
@@ -7884,7 +8151,7 @@ int main(int argc, char *argv[])
         if (!registry.value("file_owners").isObject()) registry.insert("file_owners", QJsonObject());
         if (!registry.value("protected_files").isArray()) {
             QJsonArray protectedFiles;
-            protectedFiles.append("cfg/launcher/RM_launcher.xml");
+            protectedFiles.append("cfg/launcher/launcher_settings.xml");
             protectedFiles.append("cfg/launcher/installed_rrs.json");
             protectedFiles.append("bin/RM_RRS_Launcher.exe");
             if (!launcherRelative.startsWith("../") && launcherRelative != "..") protectedFiles.append(launcherRelative);
@@ -8008,7 +8275,38 @@ int main(int argc, char *argv[])
 
     *renderAddons = [addonsTable, availableAddonsLayout, installedAddonsCards, installedAddonsCardsLayout, manifestState, readRegistry, performAssetInstall, renderAddons, downloadsStatusLabel, simulatorRoot,
         isSafeArchivePath, isProtectedPath, saveRegistry, payloadRoot, backupRoot, copyReplacing, availableAddonsContent, addonTypeFilter]() {
-        const QJsonArray files = manifestState->value("files").toArray();
+        QJsonArray files = manifestState->value("files").toArray();
+
+        // Локальные записи реестра являются основным источником установленных дополнений.
+        // Если манифест недоступен или в нём больше нет пакета, добавляем локальные метаданные
+        // в список отображения, чтобы карточка продолжала показываться офлайн.
+        const QJsonArray locallyInstalled = readRegistry().value("installed_addons").toArray();
+        QSet<QString> manifestAddonIds;
+        for (const QJsonValue &entry : files) {
+            const QJsonObject object = entry.toObject();
+            if (object.value("role").toString() != "addon") continue;
+            const QString archiveName = object.value("name").toString();
+            const QString version = object.value("addon_version").toString();
+            QString id = QFileInfo(archiveName).completeBaseName();
+            if (!version.isEmpty() && id.endsWith("-" + version)) id.chop(version.size() + 1);
+            manifestAddonIds.insert(id);
+        }
+        for (const QJsonValue &installedValue : locallyInstalled) {
+            const QJsonObject installedObject = installedValue.toObject();
+            const QString installedId = installedObject.value("id").toString();
+            if (installedId.isEmpty() || manifestAddonIds.contains(installedId)) continue;
+            QJsonObject localAsset;
+            localAsset.insert("name", installedObject.value("archive").toString(installedId + ".7z"));
+            localAsset.insert("role", "addon");
+            localAsset.insert("addon_version", installedObject.value("version").toString());
+            localAsset.insert("display_name_ru", installedObject.value("display_name_ru").toString(installedId));
+            localAsset.insert("type", installedObject.value("type").toString("Другое"));
+            localAsset.insert("size", installedObject.value("size"));
+            localAsset.insert("image_path", installedObject.value("image_path").toString());
+            localAsset.insert("description_path", installedObject.value("description_path").toString());
+            files.append(localAsset);
+        }
+
         const QString selectedType = addonTypeFilter->currentData().toString();
         QStringList addonTypes;
         for (const QJsonValue &entry : files) {
@@ -8129,8 +8427,8 @@ int main(int argc, char *argv[])
                 // название и сведения слева, действие справа, без крупного превью-блока.
                 auto *card = new QFrame;
                 card->setObjectName("installedAddonCard");
-                card->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-                card->setFixedHeight(216);
+                card->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+                card->setMinimumHeight(360);
                 card->setStyleSheet(R"(
                     QFrame#installedAddonCard {
                         background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #263241,stop:1 #202a36);
@@ -8145,12 +8443,20 @@ int main(int argc, char *argv[])
                 // Изображение дополнения задаётся полем image_path в манифесте
                 // и находится относительно корня установленного симулятора.
                 auto *preview = new QLabel;
-                preview->setFixedSize(344, 176);
+                preview->setFixedSize(480, 246);
                 preview->setAlignment(Qt::AlignCenter);
                 preview->setStyleSheet("background:#252d36; border:1px solid #46515d; border-radius:6px; color:#9aa6b2;");
                 preview->setText("Нет изображения");
                 const QString imagePath = asset.value("image_path").toString();
-                const QString normalizedImage = QDir::cleanPath(imagePath).replace(QStringLiteral("\\\\"), QStringLiteral("/"));
+                QString normalizedImage = QDir::cleanPath(imagePath).replace(QStringLiteral("\\\\"), QStringLiteral("/"));
+                // Каталог логотипов дополнений переименован с logo на logos.
+                // Меняем только отдельный компонент пути, не затрагивая имена файлов.
+                QStringList imagePathParts = normalizedImage.split('/', Qt::SkipEmptyParts);
+                for (QString &part : imagePathParts) {
+                    if (part.compare(QStringLiteral("logo"), Qt::CaseInsensitive) == 0)
+                        part = QStringLiteral("logos");
+                }
+                normalizedImage = imagePathParts.join('/');
                 if (!imagePath.isEmpty() && !QFileInfo(normalizedImage).isAbsolute() &&
                     !normalizedImage.startsWith("../") && normalizedImage != ".." && !normalizedImage.contains(":")) {
                     const QString fullImagePath = QDir(simulatorRoot).filePath(normalizedImage);
@@ -8163,25 +8469,95 @@ int main(int argc, char *argv[])
                 }
                 cardLayout->addWidget(preview, 0, Qt::AlignVCenter);
 
+                // Справа от изображения показываем только содержимое Markdown-файла.
                 auto *details = new QVBoxLayout;
                 details->setSpacing(2);
-                auto *titleLabel = new QLabel(displayName);
-                QFont titleFont = titleLabel->font();
-                titleFont.setPointSize(11);
-                titleFont.setBold(true);
-                titleLabel->setFont(titleFont);
-                titleLabel->setStyleSheet("background:transparent; border:0; color:#f4f7fb;");
 
-                auto *metaLabel = new QLabel(QString("%1  ·  Версия %2  ·  %3").arg(type, installedVersion, sizeText));
-                metaLabel->setStyleSheet("background:transparent; border:0; color:#9eacba;");
-                details->addStretch(1);
-                details->addWidget(titleLabel);
-                details->addWidget(metaLabel);
-                details->addStretch(1);
+                // Описание дополнения задаётся полем description_path в манифесте.
+                // Путь относительный к корню симулятора; Markdown читается из распакованного пакета.
+                const QString descriptionPath = asset.value("description_path").toString().trimmed();
+                QString normalizedDescriptionPath = QDir::cleanPath(descriptionPath).replace(QStringLiteral("\\"), QStringLiteral("/"));
+                if (!descriptionPath.isEmpty() && !QFileInfo(normalizedDescriptionPath).isAbsolute() &&
+                    !normalizedDescriptionPath.startsWith("../") && normalizedDescriptionPath != ".." &&
+                    !normalizedDescriptionPath.contains(":") && !normalizedDescriptionPath.startsWith("/")) {
+                    const QString fullDescriptionPath = QDir(simulatorRoot).filePath(normalizedDescriptionPath);
+                    QFile descriptionFile(fullDescriptionPath);
+                    if (descriptionFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                        const QString markdown = QString::fromUtf8(descriptionFile.readAll());
+
+                        // Разделяем Markdown на основное описание и авторов.
+                        // Заголовок "Авторы" и весь последующий текст выводятся
+                        // в отдельной правой колонке.
+                        const QRegularExpression authorsHeading(
+                            QStringLiteral(R"((?:^|\\n)\\s{0,3}#{1,6}\\s*Авторы\\s*(?:\\n|$))"),
+                            QRegularExpression::CaseInsensitiveOption);
+                        const QRegularExpressionMatch authorsMatch = authorsHeading.match(markdown);
+                        QString mainMarkdown = markdown;
+                        QString authorsMarkdown;
+                        if (authorsMatch.hasMatch()) {
+                            mainMarkdown = markdown.left(authorsMatch.capturedStart()).trimmed();
+                            authorsMarkdown = markdown.mid(authorsMatch.capturedEnd()).trimmed();
+                            authorsMarkdown.prepend(QStringLiteral("### Авторы\\n\\n"));
+                        }
+
+                        auto createDescriptionView = [](const QString &content) {
+                            auto *view = new ContentSizedTextBrowser;
+                            view->setReadOnly(true);
+                            view->setOpenExternalLinks(true);
+                            view->setFrameShape(QFrame::NoFrame);
+                            view->setMarkdown(content);
+                            // Высота QTextBrowser подстраивается под весь Markdown-текст.
+                            // Карточка дополнения сможет увеличиваться вместе с описанием,
+                            // вместо обрезания содержимого внутри фиксированной области.
+                            view->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
+                            view->setMinimumHeight(0);
+                            view->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+                            view->setStyleSheet(
+                                "QTextBrowser { background:transparent; border:0; color:#d5dde6; padding:0; }"
+                                "QScrollBar:vertical { width:7px; background:transparent; margin:0; }"
+                                "QScrollBar::handle:vertical { background:#66788a; border-radius:3px; min-height:20px; }"
+                                "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }"
+                            );
+                            return view;
+                        };
+
+                        if (!authorsMarkdown.isEmpty()) {
+                            auto *descriptionColumns = new QWidget;
+                            auto *columnsLayout = new QHBoxLayout(descriptionColumns);
+                            columnsLayout->setContentsMargins(0, 0, 0, 0);
+                            columnsLayout->setSpacing(24);
+
+                            auto *mainView = createDescriptionView(mainMarkdown);
+                            auto *authorsView = createDescriptionView(authorsMarkdown);
+                            columnsLayout->addWidget(mainView, 3);
+                            columnsLayout->addWidget(authorsView, 2);
+
+                            descriptionColumns->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+                            details->addWidget(descriptionColumns, 1);
+                        } else {
+                            details->addWidget(createDescriptionView(mainMarkdown), 1);
+                        }
+                    }
+                }
+                // Не добавлять stretch после QTextBrowser: он забирает свободную высоту
+                // и оставляет область Markdown только по размеру содержимого.
                 cardLayout->addLayout(details, 1);
 
+                // Кнопка удаления и техническая информация располагаются отдельной колонкой справа.
+                auto *actionColumn = new QVBoxLayout;
+                actionColumn->setSpacing(8);
+                actionColumn->addStretch(1);
                 action->setFixedSize(112, 36);
-                cardLayout->addWidget(action, 0, Qt::AlignVCenter);
+                actionColumn->addWidget(action, 0, Qt::AlignHCenter);
+
+                auto *metaLabel = new QLabel(QString("Версия %1\n%2").arg(installedVersion, sizeText));
+                metaLabel->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+                metaLabel->setWordWrap(false);
+                metaLabel->setFixedWidth(128);
+                metaLabel->setStyleSheet("background:transparent; border:0; color:#9eacba;");
+                actionColumn->addWidget(metaLabel, 0, Qt::AlignHCenter);
+                actionColumn->addStretch(1);
+                cardLayout->addLayout(actionColumn, 0);
                 installedAddonsCardsLayout->insertWidget(installedAddonsCardsLayout->count() - 1, card);
             }
             QObject::connect(action, &QPushButton::clicked, targetTable, [action, nameItem, targetTable, readRegistry, saveRegistry,
@@ -8735,6 +9111,7 @@ int main(int argc, char *argv[])
                     addon.insert("sha256", asset.value("sha256").toString().toUpper());
                     addon.insert("size", asset.value("size"));
                     addon.insert("image_path", asset.value("image_path").toString());
+                    addon.insert("description_path", asset.value("description_path").toString());
                     addon.insert("installed_at", QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
                     QJsonArray files;
                     for (const QString &rel : installedFiles) files.append(rel);
@@ -8766,12 +9143,12 @@ int main(int argc, char *argv[])
                 downloadsStatusLabel->setToolTip(reportDetails.join("\n"));
                 // Обновляем реальные списки UI, а не только диагностический отчёт.
                 refreshSimulatorContent();
-                const QString launcherSettingsFile = QDir(simulatorRoot).filePath("cfg/launcher/RM_launcher.xml");
+                const QString launcherSettingsFile = QDir(simulatorRoot).filePath("cfg/launcher/launcher_settings.xml");
                 const QString settingsFile = QDir(simulatorRoot).filePath("cfg/settings.xml");
                 if (!QFileInfo::exists(settingsFile) || !QFileInfo::exists(launcherSettingsFile)) {
                     QStringList missing;
                     if (!QFileInfo::exists(settingsFile)) missing << "cfg/settings.xml";
-                    if (!QFileInfo::exists(launcherSettingsFile)) missing << "cfg/launcher/RM_launcher.xml";
+                    if (!QFileInfo::exists(launcherSettingsFile)) missing << "cfg/launcher/launcher_settings.xml";
                     downloadsStatusLabel->setText("Установка завершена. Не найдены файлы: " + missing.join(", "));
                 } else {
                     downloadsStatusLabel->setText(contentReport.summary() + " Списки поездов, ПЕ и маршрутов обновлены.");
@@ -8815,11 +9192,14 @@ int main(int argc, char *argv[])
         // отличаться имена тегов. Для Codeberg используется тег RM_RRS-releases.
         const QUrl apiUrl = useCodeberg
             ? QUrl("https://codeberg.org/api/v1/repos/RRS-dev/RM_RRS-releases/releases/tags/RM_RRS-releases")
-            : QUrl("https://api.github.com/repos/Ulovskii2017/RM_RRS-releases/releases/tags/RRS_RM_Launcher");
+            : QUrl("https://api.github.com/repos/Ulovskii2017/RM_RRS-releases/releases/tags/RRS_launcher_settings");
         downloadsStatusLabel->setText("Получение списка файлов релиза " + sourceName + "...");
         QNetworkRequest request(apiUrl);
         request.setRawHeader("Accept", "application/json");
         request.setRawHeader("User-Agent", "RM-RRS-Launcher");
+        // Не оставляем проверку обновлений в вечном состоянии ожидания,
+        // если GitHub/Codeberg или прокси не отвечают.
+        request.setTransferTimeout(20000);
         auto *releaseReply = downloadNetwork->get(request);
         QObject::connect(releaseReply, &QNetworkReply::finished, windowPtr,
             [releaseReply, downloadNetwork, downloadsStatusLabel, checkUpdatesButton, updateSimulatorButton,
@@ -8847,11 +9227,14 @@ int main(int argc, char *argv[])
             const QUrl manifestUrl = assetUrls->value("manifest.json");
             const QString expectedReleaseHost = useCodeberg ? QStringLiteral("codeberg.org") : QStringLiteral("github.com");
             if (manifestUrl.isEmpty() || !manifestUrl.isValid() || manifestUrl.scheme() != "https" || manifestUrl.host() != expectedReleaseHost) {
-                downloadsStatusLabel->setText("В релизе RRS_RM_Launcher на " + sourceName + " не найден безопасный manifest.json.");
+                downloadsStatusLabel->setText("В релизе RRS_launcher_settings на " + sourceName + " не найден безопасный manifest.json.");
                 checkUpdatesButton->setEnabled(true); return;
             }
             downloadsStatusLabel->setText("Загрузка manifest.json...");
-            auto *manifestReply = downloadNetwork->get(QNetworkRequest(manifestUrl));
+            QNetworkRequest manifestRequest(manifestUrl);
+            manifestRequest.setRawHeader("User-Agent", "RM-RRS-Launcher");
+            manifestRequest.setTransferTimeout(20000);
+            auto *manifestReply = downloadNetwork->get(manifestRequest);
             QObject::connect(manifestReply, &QNetworkReply::finished, windowPtr,
                 [manifestReply, downloadsStatusLabel, checkUpdatesButton, updateSimulatorButton,
                  manifestState, assetUrls, renderAddons, renderTools, readRegistry, simulatorVersionLabel, performAssetInstall,
@@ -9357,13 +9740,14 @@ int main(int argc, char *argv[])
         stopProcess(routeMapProcess);
     };
 
-    auto setLaunchButtonStopped = [launch] {
+    auto setLaunchButtonStopped = [launch, more] {
         // Обновляем исходный текст перевода вместе с видимым текстом.
         // Иначе обработчик QEvent::Show может восстановить устаревшее
         // состояние «Остановить сервер» после возврата на главную вкладку.
         launch->setProperty("rrsSourceText", "Запустить сервер");
         launch->setText(launcherTranslation("Запустить сервер", gLauncherEnglish));
-        launch->setStyleSheet("QPushButton#launchMain { background:#2878c7; color:white; border:1px solid #398bd9; border-right:0; border-top-left-radius:6px; border-bottom-left-radius:6px; border-top-right-radius:0; border-bottom-right-radius:0; font-weight:bold; padding:5px 9px; } QPushButton#launchMain:hover { background:#398bd9; border-color:#62a7e8; } QPushButton#launchMain:pressed { background:#2166a8; border-color:#398bd9; }");
+        launch->setStyleSheet("QPushButton#launchMain { background:#2878c7; color:white; border:1px solid #398bd9; border-right:0; border-top-left-radius:6px; border-bottom-left-radius:6px; border-top-right-radius:0; border-bottom-right-radius:0; font-weight:bold; font-size:14px; padding:6px 12px; } QPushButton#launchMain:hover { background:#398bd9; border-color:#62a7e8; } QPushButton#launchMain:pressed { background:#2166a8; border-color:#398bd9; }");
+        more->setStyleSheet("QToolButton#launchArrow { background:#2878c7; color:white; border:1px solid #398bd9; border-left:0; border-top-right-radius:6px; border-bottom-right-radius:6px; border-top-left-radius:0; border-bottom-left-radius:0; padding:0; text-align:right; } QToolButton#launchArrow::menu-indicator { subcontrol-origin: padding; subcontrol-position: right bottom; right:8px; bottom:5px; } QToolButton#launchArrow:hover { background:#398bd9; border-color:#62a7e8; } QToolButton#launchArrow:pressed { background:#2166a8; border-color:#398bd9; }");
     };
     QObject::connect(serverProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
         &window, [setLaunchButtonStopped, stopCompanionProcesses, reloadSelectedJournal](int, QProcess::ExitStatus) {
@@ -9383,7 +9767,7 @@ int main(int argc, char *argv[])
         });
 
     QObject::connect(launch, &QPushButton::clicked, &window,
-        [&window, launch, serverProcess, viewerProcess, routeMapProcess, routeSelector, scenarios,
+        [&window, launch, more, serverProcess, viewerProcess, routeMapProcess, routeSelector, scenarios,
          addedTrainsList, scenarioDate, scenarioTime, scenarioSystemTime, simulatorRoot,
          setLaunchButtonStopped, stopCompanionProcesses, startCompanion, reloadSelectedJournal] {
             // Повторное нажатие останавливает уже работающий сервер.
@@ -9519,10 +9903,11 @@ int main(int argc, char *argv[])
 
             launch->setProperty("rrsSourceText", "Остановить сервер");
             launch->setText(launcherTranslation("Остановить сервер", gLauncherEnglish));
-            launch->setStyleSheet("QPushButton#launchMain { background:#c73535; color:white; border:1px solid #e04b4b; border-right:0; border-top-left-radius:6px; border-bottom-left-radius:6px; border-top-right-radius:0; border-bottom-right-radius:0; font-weight:bold; padding:5px 9px; } QPushButton#launchMain:hover { background:#df4545; border-color:#ef6666; } QPushButton#launchMain:pressed { background:#a92b2b; border-color:#c73535; }");
+            launch->setStyleSheet("QPushButton#launchMain { background:#c73535; color:white; border:1px solid #e04b4b; border-right:0; border-top-left-radius:6px; border-bottom-left-radius:6px; border-top-right-radius:0; border-bottom-right-radius:0; font-weight:bold; font-size:14px; padding:6px 12px; } QPushButton#launchMain:hover { background:#df4545; border-color:#ef6666; } QPushButton#launchMain:pressed { background:#a92b2b; border-color:#c73535; }");
+            more->setStyleSheet("QToolButton#launchArrow { background:#c73535; color:white; border:1px solid #e04b4b; border-left:0; border-top-right-radius:6px; border-bottom-right-radius:6px; border-top-left-radius:0; border-bottom-left-radius:0; padding:0; text-align:right; } QToolButton#launchArrow::menu-indicator { subcontrol-origin: padding; subcontrol-position: right bottom; right:8px; bottom:5px; } QToolButton#launchArrow:hover { background:#df4545; border-color:#ef6666; } QToolButton#launchArrow:pressed { background:#a92b2b; border-color:#c73535; }");
 
-            // Автозапуск дополнительных приложений читается из актуального RM_launcher.xml.
-            const QString launcherXmlPath = QDir(simulatorRoot).filePath("cfg/launcher/RM_launcher.xml");
+            // Автозапуск дополнительных приложений читается из актуального launcher_settings.xml.
+            const QString launcherXmlPath = QDir(simulatorRoot).filePath("cfg/launcher/launcher_settings.xml");
             QFile launcherConfigFile(launcherXmlPath);
             QString launcherConfigXml;
             if (launcherConfigFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -9546,10 +9931,31 @@ int main(int argc, char *argv[])
     }
     const QString simulatorPath = QDir(simulatorRoot).filePath("bin/simulator.exe");
     auto *simulatorFooterLabel = new QLabel;
+    auto *repositoryFooterLabel = new QLabel;
+    auto *websiteFooterLabel = new QLabel;
     auto *installedContentFooterLabel = new QLabel;
     simulatorFooterLabel->setStyleSheet("QLabel { color:#9fb1c6; padding-left:6px; }");
+    repositoryFooterLabel->setText(QStringLiteral(
+        "<a href=\"https://github.com/maisvendoo/RRS\">"
+        "<span style=\"font-weight:700;\">● GitHub</span> "
+        "Репозиторий проекта RRS</a>"));
+    repositoryFooterLabel->setOpenExternalLinks(true);
+    repositoryFooterLabel->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+    repositoryFooterLabel->setAlignment(Qt::AlignCenter);
+    repositoryFooterLabel->setToolTip(QStringLiteral("Открыть репозиторий проекта RRS на GitHub"));
+    repositoryFooterLabel->setStyleSheet("QLabel { padding-left:6px; padding-right:8px; }");
+    websiteFooterLabel->setText(QStringLiteral("<a href=\"https://www.rusrailsim.ru\">www.rusrailsim.ru</a>"));
+    websiteFooterLabel->setOpenExternalLinks(true);
+    // Разрешаем только нажатие на ссылку: текст не будет выделяться после клика.
+    websiteFooterLabel->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+    websiteFooterLabel->setAlignment(Qt::AlignCenter);
+    websiteFooterLabel->setFixedWidth(140);
+    websiteFooterLabel->setToolTip(QStringLiteral("Открыть сайт Russian Railway Simulator"));
+    websiteFooterLabel->setStyleSheet("QLabel { padding-left:2px; padding-right:2px; }");
     installedContentFooterLabel->setStyleSheet("QLabel { color:#9fb1c6; padding-right:8px; }");
     window.statusBar()->addWidget(simulatorFooterLabel, 1);
+    window.statusBar()->addPermanentWidget(repositoryFooterLabel);
+    window.statusBar()->addPermanentWidget(websiteFooterLabel);
     window.statusBar()->addPermanentWidget(installedContentFooterLabel);
 
     // Постоянная нижняя строка: версия симулятора слева, количество
@@ -9591,12 +9997,16 @@ int main(int argc, char *argv[])
     // создания страниц. Это не связано с кнопкой «Применить».
     if (applyActions.size() > 2 && applyActions[2]) applyActions[2]();
 
+    // Заранее создаём карточки установленных дополнений и загружаем их Markdown
+    // до показа окна. При первом переходе на вкладку описания уже готовы к отображению.
+    if (renderAddons && *renderAddons) (*renderAddons)();
+    if (renderTools && *renderTools) (*renderTools)();
+
     window.show();
     // Запускаем сетевую проверку после показа окна: так уведомление не теряется
     // из-за попытки открыть модальный диалог до отображения главного окна.
-    QTimer::singleShot(0, &window, [refreshDownloads, renderTools, launcherConfigPath]() {
-        if (renderTools && *renderTools) (*renderTools)();
-        // Автоматическая проверка при запуске управляется только RM_launcher.xml.
+    QTimer::singleShot(0, &window, [refreshDownloads, launcherConfigPath]() {
+        // Автоматическая проверка при запуске управляется только launcher_settings.xml.
         QFile configFile(launcherConfigPath);
         QString configXml;
         if (configFile.open(QIODevice::ReadOnly | QIODevice::Text)) {

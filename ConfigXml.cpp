@@ -65,7 +65,7 @@ bool writeViewerSettings(const QString &path, const QHash<QString, QString> &val
     return true;
 }
 
-// Обновляет только перечисленные элементы Launcher_settings, сохраняя остальные данные RM_launcher.xml.
+// Обновляет только перечисленные элементы Launcher_settings, сохраняя остальные данные launcher_settings.xml.
 bool writeLauncherSettings(const QString &path, const QHash<QString, QString> &values,
                                   QString *errorMessage)
 {
@@ -80,7 +80,7 @@ bool writeLauncherSettings(const QString &path, const QHash<QString, QString> &v
     const QRegularExpression sectionRx(QStringLiteral("(<Launcher_settings\\b[^>]*>)([\\s\\S]*?)(</Launcher_settings>)"));
     const auto sectionMatch = sectionRx.match(xml);
     if (!sectionMatch.hasMatch()) {
-        if (errorMessage) *errorMessage = QStringLiteral("В RM_launcher.xml не найдена секция Launcher_settings.");
+        if (errorMessage) *errorMessage = QStringLiteral("В launcher_settings.xml не найдена секция Launcher_settings.");
         return false;
     }
     QString sectionBody = sectionMatch.captured(2);

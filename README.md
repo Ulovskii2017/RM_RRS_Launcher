@@ -34,3 +34,44 @@
 ## Примечание
 
 В архиве находятся исходные файлы, а не готовый EXE. Сборку и запуск необходимо проверить в целевой Windows-среде с установленным Qt 6.12 Static и MinGW.
+
+## Управление элементами интерфейса
+
+В секции `Hidden_launcher_settings` файла `cfg/launcher/launcher_settings.xml` хранятся
+скрытые параметры окна, начального размера, масштаба камеры и отображения отдельных
+элементов интерфейса:
+
+```xml
+<Hidden_launcher_settings>
+    <MinimalSizeWidth>1465</MinimalSizeWidth>
+    <MinimalSizeHeight>860</MinimalSizeHeight>
+    <StartSizeWidth>1465</StartSizeWidth>
+    <StartSizeHeight>860</StartSizeHeight>
+    <DefaultCameraZoom>1.85</DefaultCameraZoom>
+    <ShowOfficialServer>false</ShowOfficialServer>
+    <ShowLoginButton>false</ShowLoginButton>
+</Hidden_launcher_settings>
+```
+
+Значение `false` или `0` скрывает соответствующий элемент. Значение `true` или `1`
+показывает его. Если параметры отсутствуют или некорректны, используются значения
+по умолчанию.
+
+## Описания установленных дополнений
+
+Для отображения описания рядом с изображением дополнения добавьте в соответствующий объект `files` манифеста поле `description_path`. Путь указывается относительно корня установленного симулятора, а сам Markdown-файл должен входить в архив дополнения и распаковываться по этому пути.
+
+Пример:
+
+```json
+{
+  "name": "TEM15.zip",
+  "role": "addon",
+  "id": "TEM15",
+  "display_name_ru": "ТЭМ15",
+  "image_path": "cfg/launcher/logos/TEM15.png",
+  "description_path": "cfg/launcher/descriptions/descriptions_tem15.md"
+}
+```
+
+Лаунчер читает Markdown-файл после установки и показывает его справа от изображения под названием дополнения. Если поле отсутствует или файл не найден, дополнительный блок описания не отображается. Длинные описания прокручиваются внутри карточки.
