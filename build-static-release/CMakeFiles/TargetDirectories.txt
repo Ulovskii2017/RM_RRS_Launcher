@@ -1,0 +1,5 @@
+E:/WORK/QT/RRS_Launcher/build-static-release/CMakeFiles/RRSLauncher.dir
+E:/WORK/QT/RRS_Launcher/build-static-release/CMakeFiles/edit_cache.dir
+E:/WORK/QT/RRS_Launcher/build-static-release/CMakeFiles/rebuild_cache.dir
+E:/WORK/QT/RRS_Launcher/build-static-release/CMakeFiles/RRSLauncher_autogen_timestamp_deps.dir
+E:/WORK/QT/RRS_Launcher/build-static-release/CMakeFiles/RRSLauncher_autogen.dir

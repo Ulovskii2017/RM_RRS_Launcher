@@ -1,0 +1,14 @@
+# ninja log v7
+11	351	8178681820908410	RRSLauncher_autogen/timestamp	cce048368b90821d
+11	351	8178681820908410	RRSLauncher_autogen/mocs_compilation.cpp	cce048368b90821d
+11	351	8178681820908410	E:/WORK/QT/RRS_Launcher/build-static-release/RRSLauncher_autogen/timestamp	cce048368b90821d
+11	351	8178681820908410	E:/WORK/QT/RRS_Launcher/build-static-release/RRSLauncher_autogen/mocs_compilation.cpp	cce048368b90821d
+355	499	8178681822672840	RRSLauncher_autogen/TYMKVEKGTB/qrc_rrs_launcher.cpp	cd9123050f02d642
+355	499	8178681822672840	E:/WORK/QT/RRS_Launcher/build-static-release/RRSLauncher_autogen/TYMKVEKGTB/qrc_rrs_launcher.cpp	cd9123050f02d642
+499	785	8178681822772972	CMakeFiles/RRSLauncher.dir/RRSLauncher_autogen/mocs_compilation.cpp.obj	8e58de981a8da59e
+529	861	8178681823073329	CMakeFiles/RRSLauncher.dir/rrs_launcher.rc.obj	b70f37ea6b69e10a
+541	912	8178681823193782	CMakeFiles/RRSLauncher.dir/RRSLauncher_autogen/TYMKVEKGTB/qrc_rrs_launcher.cpp.obj	325c565897895ff8
+524	2523	8178681823023332	CMakeFiles/RRSLauncher.dir/ConfigXml.cpp.obj	588955e019fd02ed
+520	3182	8178681822978015	CMakeFiles/RRSLauncher.dir/SimulatorContentScanner.cpp.obj	b1015cbef4e64644
+516	30467	8178681822938355	CMakeFiles/RRSLauncher.dir/main.cpp.obj	ec3949dc57b8b640
+30472	33493	8178682122503149	single-exe/RRS Launcher.exe	cda667113d0d8ff7
